@@ -1,0 +1,139 @@
+{% load static %}
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Annotate {{ image.filename }}</title>
+  <style>
+    .canvas-wrap { position: relative; display:inline-block; }
+    #base-image { display:block; max-width:100%; }
+    canvas { position:absolute; left:0; top:0; }
+  </style>
+</head>
+<body>
+  <h1>Annotate: {{ image.filename }}</h1>
+
+  <div class="canvas-wrap">
+    <img id="base-image" src="{{ image.image.url }}" alt="image" />
+    <canvas id="annot-canvas"></canvas>
+  </div>
+
+  <div>
+    <label for="label-select">Label</label>
+    <select id="label-select">
+      {% for label in labels %}
+        <option value="{{ label.id }}">{{ label.name }}</option>
+      {% endfor %}
+    </select>
+    <button id="save-btn">Save Annotation</button>
+  </div>
+
+  <script>
+    // get CSRF token from cookie (Django doc)
+    function getCookie(name) {
+       let cookieValue = null;
+       if (document.cookie && document.cookie !== '') {
+         const cookies = document.cookie.split(';');
+         for (let i = 0; i < cookies.length; i++) {
+           const cookie = cookies[i].trim();
+           if (cookie.substring(0, name.length + 1) === (name + '=')) {
+             cookieValue = decodeURIComponent(cookie.substring(name.length + 1));
+             break;
+           }
+         }
+       }
+       return cookieValue;
+    }
+    const csrftoken = getCookie('csrftoken');
+
+    const img = document.getElementById('base-image');
+    const canvas = document.getElementById('annot-canvas');
+    const ctx = canvas.getContext('2d');
+
+    function resize() {
+      canvas.width = img.clientWidth;
+      canvas.height = img.clientHeight;
+      draw();
+    }
+    img.onload = resize;
+    window.onresize = resize;
+
+    let startX, startY, isDrawing=false, rect = { x:0,y:0,w:0,h:0 };
+
+    canvas.addEventListener('mousedown', e => {
+      const r = canvas.getBoundingClientRect();
+      startX = e.clientX - r.left;
+      startY = e.clientY - r.top;
+      isDrawing = true;
+    });
+
+    canvas.addEventListener('mousemove', e => {
+      if (!isDrawing) return;
+      const r = canvas.getBoundingClientRect();
+      const mx = e.clientX - r.left;
+      const my = e.clientY - r.top;
+      rect.x = Math.min(startX, mx);
+      rect.y = Math.min(startY, my);
+      rect.w = Math.abs(startX - mx);
+      rect.h = Math.abs(startY - my);
+      draw();
+    });
+
+    window.addEventListener('mouseup', e => {
+      if (!isDrawing) return;
+      isDrawing = false;
+      draw();
+    });
+
+    function draw() {
+      ctx.clearRect(0,0,canvas.width,canvas.height);
+      if (rect.w && rect.h) {
+        ctx.strokeStyle='red';
+        ctx.lineWidth=2;
+        ctx.strokeRect(rect.x, rect.y, rect.w, rect.h);
+      }
+    }
+
+    document.getElementById('save-btn').addEventListener('click', () => {
+      if (!rect.w || !rect.h) { alert('Draw a box first'); return; }
+      const imageId = {{ image.id }};
+      const labelId = document.getElementById('label-select').value;
+
+      // convert to normalized coordinates (0..1) based on natural size
+      const naturalW = img.naturalWidth;
+      const naturalH = img.naturalHeight;
+      const scaleX = naturalW / img.clientWidth;
+      const scaleY = naturalH / img.clientHeight;
+
+      const x_norm = (rect.x * scaleX) / naturalW;
+      const y_norm = (rect.y * scaleY) / naturalH;
+      const w_norm = (rect.w * scaleX) / naturalW;
+      const h_norm = (rect.h * scaleY) / naturalH;
+
+      fetch('/api/annotations/', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRFToken': csrftoken
+        },
+        body: JSON.stringify({
+          image: imageId,
+          label: labelId,
+          x: x_norm,
+          y: y_norm,
+          width: w_norm,
+          height: h_norm
+        })
+      })
+      .then(r => r.json())
+      .then(() => {
+        alert('Annotation saved');
+        // optionally clear rect
+        rect = {x:0,y:0,w:0,h:0};
+        draw();
+      })
+      .catch(err => alert('Error: ' + err));
+    });
+  </script>
+</body>
+</html>
